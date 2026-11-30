@@ -4,7 +4,7 @@ vi.mock('../../store.js',()=>({createStore:()=>new Map()}));
 vi.mock('../../config.js',()=>({loadConfig:()=>({guildId:'1387432184121393333',staffRole:'sage'})}));
 vi.mock('../../logger.js',()=>({createLogger:()=>({info:vi.fn(),warn:vi.fn(),error:vi.fn()})}));
 vi.mock('./title-generator.js',()=>({titleGenerator:{generate:async()=>null}}));
-import { DrivingTransfers, parseOpener, reportFromStarter, suggestsDriving } from './companion-discord.js';
+import { DrivingTransfers, drivingRequest, parseOpener, reportFromStarter, suggestsDriving } from './companion-discord.js';
 import { BotReport } from './index.js';
 
 describe('Discord referral entry points',()=>{
@@ -66,6 +66,27 @@ describe('Discord referral entry points',()=>{
       guildId:'1387432184121393333',user:{id:'member'},guild:{members:{fetch:async()=>({roles:{cache:new Map()}})},channels:{fetch}},
       deferReply:vi.fn(),editReply:reply} as unknown as ButtonInteraction);
     expect(fetch).not.toHaveBeenCalled(); expect(reply).toHaveBeenCalledOnce();
+  });
+  it('opens a review only for a Companion staff request card, not reporter text',async()=>{
+    const card=(text:string)=>[{type:17,components:[{type:10,content:text}]}];
+    expect(drivingRequest(card('**Driving review requested**\n<@1> asked staff to review this report.'))).toBe(true);
+    expect(drivingRequest(card('Additional report from <@1>\n**Driving review requested**'))).toBe(false);
+    const guildId='1387432184121393333', id='1000000000000000061';
+    const send=vi.fn(async (_payload:unknown)=>({id:'card'}));
+    const room={type:12,isSendable:()=>true,isThread:()=>true,permissionsFor:()=>({has:()=>true}),send};
+    const guild={members:{me:{}},channels:{fetch:async()=>room}};
+    const thread={id,guildId,guild,parentId:'1565235002734809168',url:'https://discord.com/channels/'+guildId+'/'+id,
+      isThread:()=>true,messages:{fetch:async()=>({author:{id:'1574857862872703088'},components:[],
+        content:'Report from <@1000000000000000042> (user)\nReference: abc\n\nThe phone app crashed'})}};
+    const handler=new DrivingTransfers();
+    const message=(author:string,text:string)=>[{id:'2',channelId:id,channel:thread,author:{id:author},
+      components:card(text).map(c=>({toJSON:()=>c}))}] as unknown as Parameters<typeof handler.opener>[0];
+    await handler.opener(message('1574857862872703088','Feedback from <@1>\nmove it'));
+    await handler.opener(message('someone','**Driving review requested**'));
+    expect(send).not.toHaveBeenCalled();
+    await handler.opener(message('1574857862872703088','**Driving review requested**\n<@1> asked staff to review this report.'));
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0]).toEqual(expect.objectContaining({components:expect.any(Array)}));
   });
   it('extracts the original reporter and the public description',()=>{
     expect(parseOpener('Report from <@1000000000000000042> (user)\nFor <@1000000000000000043>\nReference: abc-123\n\nSteering wobble\nPrivate diagnostics: private')).toEqual({
