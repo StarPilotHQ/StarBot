@@ -42,7 +42,64 @@ const GITHUB_HEADERS = { Accept: 'application/vnd.github+json' } as const;
 export async function githubFetch(url: string, headers: Record<string, string> = {}): Promise<Response> {
   const token = loadConfig().githubToken;
   const base = token ? { ...GITHUB_HEADERS, Authorization: `Bearer ${token}` } : GITHUB_HEADERS;
-  return fetch(url, { headers: { ...base, ...headers } });
+  try {
+    const response = await fetch(url, { headers: { ...base, ...headers } });
+    if (response.ok) return response;
+    log.warn({ url, status: response.status }, 'GitHub failed; trying GitLab');
+  } catch (err) {
+    log.warn({ err, url }, 'GitHub unavailable; trying GitLab');
+  }
+  return gitlabFallback(url);
+}
+
+// Adapt the GitLab API to the GitHub response shapes used by commits and wiki.
+// Never forward the GitHub token to GitLab.
+async function gitlabFallback(url: string): Promise<Response> {
+  const source = new URL(url);
+  const match = source.pathname.match(/^\/repos\/(.+?)\/(commits|git\/refs\/heads\/(.+)|git\/trees\/(.+)|git\/blobs\/(.+))$/);
+  if (source.origin !== 'https://api.github.com' || !match) {
+    throw new Error(`No GitLab fallback for ${url}`);
+  }
+  const base = `https://gitlab.com/api/v4/projects/${encodeURIComponent(decodeURIComponent(match[1]))}/repository`;
+  const token = loadConfig().gitlabToken;
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (token) headers['PRIVATE-TOKEN'] = token;
+  const get = (path: string) => fetch(`${base}/${path}`, { headers });
+  if (match[2] === 'commits') {
+    const query = new URLSearchParams({
+      ref_name: source.searchParams.get('sha') ?? 'HEAD',
+      per_page: source.searchParams.get('per_page') ?? '10',
+    });
+    const response = await get(`commits?${query}`);
+    if (!response.ok) return response;
+    const commits = await response.json() as Array<{
+      id: string; message: string; committed_date: string; authored_date: string;
+    }>;
+    return Response.json(commits.map(c => ({
+      sha: c.id,
+      commit: { message: c.message, committer: { date: c.committed_date }, author: { date: c.authored_date } },
+    })));
+  }
+  if (match[3]) {
+    const response = await get(`commits/${encodeURIComponent(decodeURIComponent(match[3]))}`);
+    if (!response.ok) return response;
+    const commit = await response.json() as { id: string };
+    return Response.json({ object: { sha: commit.id } });
+  }
+  if (match[4]) {
+    const tree: Array<{ path: string; sha: string; type: string }> = [];
+    let page = '1';
+    do {
+      const query = new URLSearchParams({ ref: decodeURIComponent(match[4]), recursive: 'true', per_page: '100', page });
+      const response = await get(`tree?${query}`);
+      if (!response.ok) return response;
+      const entries = await response.json() as Array<{ path: string; id: string; type: string }>;
+      tree.push(...entries.map(entry => ({ path: entry.path, sha: entry.id, type: entry.type })));
+      page = response.headers.get('x-next-page') ?? '';
+    } while (page);
+    return Response.json({ tree, truncated: false });
+  }
+  return get(`blobs/${encodeURIComponent(decodeURIComponent(match[5]))}`);
 }
 
 const COMMITS_CACHE_TTL_MS = 5 * 60_000;

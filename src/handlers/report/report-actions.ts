@@ -1077,7 +1077,7 @@ export class BotReportActions {
     if (mode === 'newer') {
       const choices = await fetchCommitChoices();
       if (choices.length === 0) {
-        await interaction.editReply({ content: "Couldn't reach GitHub to list commits. Try again in a moment.", components: [] });
+        await interaction.editReply({ content: "Couldn't reach GitHub or GitLab to list commits. Try again in a moment.", components: [] });
         return;
       }
       await waitCommitStore.set(interaction.id, { message, audience, submitterId, ticketId, threadId: thread.id, choices });

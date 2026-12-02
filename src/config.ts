@@ -32,6 +32,7 @@ export interface BotConfig {
   stableBranch: string;
   testingBranch: string;
   githubToken?: string;
+  gitlabToken?: string;
   uatWaitRepo?: string;
   uatWaitBranch?: string;
   uatPollMinutes: number;
@@ -143,6 +144,7 @@ export function loadConfig(): BotConfig {
   const testingBranch = process.env.TESTING_BRANCH || 'testing';
 
   const githubToken = process.env.GITHUB_TOKEN;
+  const gitlabToken = process.env.GITLAB_TOKEN;
 
   const uatWaitRepo = process.env.REPORTS_UAT_WAIT_REPO;
   const uatWaitBranch = process.env.REPORTS_UAT_WAIT_BRANCH;
@@ -178,6 +180,7 @@ export function loadConfig(): BotConfig {
     stableBranch,
     testingBranch,
     githubToken,
+    gitlabToken,
     uatWaitRepo,
     uatWaitBranch,
     uatPollMinutes,
