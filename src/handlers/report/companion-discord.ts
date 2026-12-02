@@ -38,9 +38,6 @@ export function reportFromStarter(content: string, components: unknown[]) {
   const blocks=[content,...components.flatMap(texts)].filter(Boolean);
   return blocks.map(parseOpener).find(Boolean) ?? parseOpener(blocks.join('\n'));
 }
-export function drivingRequest(components: unknown[]) {
-  return components.flatMap(texts)[0]?.startsWith('**Driving review requested**') ?? false;
-}
 export function suggestsDriving(text: string) {
   return /\b(?:phantom brak(?:ing|es)|steering wobble|lane centering|ping[- ]pong(?:s|ing)?|brak(?:es|ing|ed) (?:hard|late|early)|steer(?:s|ing|ed) (?:hard|left|right)|longitudinal control)\b/i.test(text);
 }
@@ -157,18 +154,8 @@ export class DrivingTransfers {
   }
   @On({event:Events.MessageCreate})
   async opener([msg]:ArgsOf<Events.MessageCreate>) {
-    if(!enabled() || msg.author.id!==companion || !msg.channel.isThread() || msg.channel.parentId!==publicForum) return;
-    const thread=msg.channel;
-    if(msg.id===msg.channelId) {
-      await offer(thread,false).catch(err=>log.warn({err},'Companion opener unavailable'));
-      return;
-    }
-    if(!drivingRequest(msg.components.map(c=>c.toJSON()))) return;
-    await offer(thread,true).catch(async err=>{
-      log.warn({err,threadId:thread.id},'Companion driving request failed');
-      const reason=err instanceof ReferralProblem?err.message:'StarBot could not save or read the referral.';
-      await room(thread.guild).then(r=>r.send({content:'Could not open a driving review for '+thread.url+'. '+reason,allowedMentions:{parse:[]}})).catch(()=>{});
-    });
+    if(enabled() && msg.author.id===companion && msg.id===msg.channelId && msg.channel.isThread() && msg.channel.parentId===publicForum)
+      await offer(msg.channel,false).catch(err=>log.warn({err},'Companion opener unavailable'));
   }
   @Slash({name:'review-for-driving',description:'Ask staff to review this Companion ticket for transfer to Driving Reports.',defaultMemberPermissions:PermissionFlagsBits.ManageThreads})
   @DiscordGuild(guildId)
