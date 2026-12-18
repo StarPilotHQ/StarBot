@@ -15,6 +15,7 @@ const KNOWN_TITLE_EMOJIS = [...Object.values(STATUS_EMOJI), ...LEGACY_TYPE_EMOJI
 export const RESERVED_TITLE_EMOJIS = [...KNOWN_TITLE_EMOJIS, '✂️'];
 
 const SINGLE_EMOJI_RE = new RegExp('^\\p{RGI_Emoji}$', 'v');
+const TITLE_SEGMENTER = new Intl.Segmenter();
 
 export function isSingleEmoji(text: string): boolean {
   return SINGLE_EMOJI_RE.test(text);
@@ -26,10 +27,9 @@ export interface BadgedTitle {
 }
 
 export function splitBadge(name: string): BadgedTitle {
-  const space = name.indexOf(' ');
-  if (space < 0) return { badge: null, body: name };
-  const badge = name.slice(0, space);
-  const body = name.slice(space + 1);
+  const badge = TITLE_SEGMENTER.segment(name).containing(0)?.segment;
+  if (!badge) return { badge: null, body: name };
+  const body = name.slice(badge.length).trimStart();
   if (RESERVED_TITLE_EMOJIS.includes(badge) || !isSingleEmoji(badge) || !statusOfBody(body)) {
     return { badge: null, body: name };
   }

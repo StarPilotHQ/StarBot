@@ -74,6 +74,15 @@ describe('title grammar', () => {
     expect(stripLeadingEmoji(name)).toBe(' 3️⃣ Bug Report - Crash (12)');
   });
 
+  it('replaces old badges that were typed directly against the report status', () => {
+    const body = '🟠 3️⃣ Bug Report - Ford longitudinal control: inconsistent braking & efficiency';
+    for (const badge of ['😎', '🧙‍♂️']) {
+      expect(splitBadge(badge + body)).toEqual({ badge, body });
+      expect(applyBadge(badge + body, '12', '🎛️')).toBe('🎛️ ' + body + ' (12)');
+    }
+    expect(applyBadge('😎🟠 Crash (12)', '12', null)).toBe('🟠 Crash (12)');
+  });
+
   it('only treats a non-reserved emoji ahead of a status as a badge', () => {
     for (const n of ['🟠 Crash', '✂️ 🟠 Crash', '🦊 Crash', '🦊', 'Hi 🟠 Crash', '🟠 🔴 Crash']) {
       expect(splitBadge(n).badge).toBeNull();
