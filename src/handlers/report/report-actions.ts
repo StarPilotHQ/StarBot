@@ -60,7 +60,7 @@ import { PRIORITY_EMOJIS, PRIORITY_LEVELS, PRIORITY_TAG_NAMES, priorityFromTags,
 import { splitBadge } from './report-title.js';
 import { ASSIGNEE_FIELD, assigneeField, assigneeIdFromFields, claimAssigneeEmoji, clearAssigneeEmoji, parseAssigneeEmoji, reportsNeedingBadgeSync } from './assignee-badge.js';
 import { ensureForumTag } from './forum-tags.js';
-import { addAssigneeTags, resolveAssigneeTagId, type Assignee } from './assignee-tags.js';
+import { addAssigneeTags, fitPostTags, resolveAssigneeTagId, type Assignee } from './assignee-tags.js';
 import { getFreeze } from './freeze-state.js';
 import { fixedButtonLabel, fixedModalTitle, labelForThread, reportNoun } from './report-copy.js';
 import {
@@ -163,6 +163,7 @@ function buildStaffActionsReply(ticketId: string, renameOnly = false) {
       ...(renameOnly ? [RENAME_OPTION] : [
         { label: 'Assign', value: 'assign', emoji: '👤', description: 'Assign a staff member to this report' },
         { label: 'Request User Testing', value: 'waituser', emoji: '🧪', description: 'Ask the user to test and report back' },
+        { label: 'Reopen / Waiting for Dev', value: 'waitdev', emoji: '🔓', description: 'Restore this driving report to Open and Waiting for Dev' },
         { label: 'Merge', value: 'merge', emoji: '🔀', description: 'Merge this report into another thread' },
         { label: 'Set Priority', value: 'priority', emoji: '🚦', description: 'Reclassify or remove the priority (0 = highest, 5 = lowest)' },
         RENAME_OPTION,
@@ -352,6 +353,8 @@ export async function findOpenReadyPrompt(thread: ThreadChannel): Promise<Messag
 }
 
 async function clearOpenWaitUserPrompts(thread: ThreadChannel): Promise<void> {
+  // Superseding staff actions cancel the watch even if Discord history is unavailable.
+  await cancelCommitWatch(thread.id);
   const botId = thread.client.user?.id;
   const messages = await thread.messages.fetch({ limit: 50 }).catch(err => {
     log.warn({ err, threadId: thread.id }, 'Failed to fetch messages to clear prior Waiting for User prompts');
@@ -366,9 +369,6 @@ async function clearOpenWaitUserPrompts(thread: ThreadChannel): Promise<void> {
     await msg.delete().catch(err =>
       log.warn({ err, msgId: msg.id }, 'Failed to delete prior Waiting for User prompt (may already be gone)'));
   }
-  // A superseding staff action (re-run, close, snooze, …) cancels any pending
-  // commit watch; the newernow path re-registers its own right after.
-  await cancelCommitWatch(thread.id);
 }
 
 export type WaitUserResult = { applied: 'fix-incoming' } | { applied: 'waiting-for-user'; requiredDate?: string };
@@ -1461,7 +1461,7 @@ export class BotReportActions {
     }
 
     const [action] = interaction.values;
-    if (!['assign', 'close', 'merge', 'waituser', 'snooze', 'rename', 'priority'].includes(action)) {
+    if (!['assign', 'close', 'merge', 'waituser', 'waitdev', 'snooze', 'rename', 'priority'].includes(action)) {
       await interaction.reply({ content: 'Invalid action.', flags: MessageFlags.Ephemeral });
       return;
     }
@@ -1498,6 +1498,40 @@ export class BotReportActions {
     if (action === 'rename') {
       const ticketId = interaction.customId.replace('staff_select_', '');
       await interaction.showModal(buildRenameModal(thread, ticketId));
+      return;
+    }
+
+    if (action === 'waitdev') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const forum = await getForum(guild, loadConfig().forumChannelId);
+        if (!forum || thread.parentId !== forum.id) {
+          await interaction.editReply({ content: 'Use this action in the original driving report.' });
+          return;
+        }
+        const live = await thread.fetch();
+        const required = resolveTagIds(forum, ['OPEN', 'WAITING FOR DEV']);
+        if (required.length !== 2) {
+          await interaction.editReply({ content: 'The driving forum needs both OPEN and WAITING FOR DEV tags.' });
+          return;
+        }
+        const remove = resolveTagIds(forum, ['CLOSED', 'FIXED', 'SNOOZED', 'WAITING FOR USER', IN_PROGRESS_TAG, 'AWAITING DEPLOY']);
+        const appliedTags = fitPostTags(forum, [...live.appliedTags.filter(id => !remove.includes(id)), ...required]);
+        if (appliedTags.length > 5) {
+          await interaction.editReply({ content: 'Remove a non-status tag first to make room for OPEN and WAITING FOR DEV.' });
+          return;
+        }
+        const reopened = await live.edit({ archived: false, locked: false, appliedTags });
+        await clearOpenWaitUserPrompts(reopened);
+        await setThreadStatusEmoji(reopened, 'waiting-for-dev');
+        await StoredReport.syncFromThread(reopened);
+        await StoredReport.update(reopened.id, { lastActivityAt: Date.now() });
+        queueVikunjaSync(reopened);
+        await interaction.editReply({ content: 'Driving report is **OPEN** and **WAITING FOR DEV**. Any linked Companion ticket is unchanged.' });
+      } catch (err) {
+        log.warn({ err, threadId: thread.id }, 'Failed to restore driving report');
+        await interaction.editReply({ content: 'Could not confirm the status change. Check the driving thread and retry.' });
+      }
       return;
     }
 
