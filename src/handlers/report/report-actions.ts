@@ -163,6 +163,7 @@ function buildStaffActionsReply(ticketId: string, renameOnly = false) {
       ...(renameOnly ? [RENAME_OPTION] : [
         { label: 'Assign', value: 'assign', emoji: '👤', description: 'Assign a staff member to this report' },
         { label: 'Request User Testing', value: 'waituser', emoji: '🧪', description: 'Ask the user to test and report back' },
+        { label: 'Request Additional Report', value: 'askreport', emoji: '📝', description: 'Ask the user to describe what happened with Additional Report' },
         { label: 'Reopen / Waiting for Dev', value: 'waitdev', emoji: '🔓', description: 'Restore this driving report to Open and Waiting for Dev' },
         { label: 'Merge', value: 'merge', emoji: '🔀', description: 'Merge this report into another thread' },
         { label: 'Set Priority', value: 'priority', emoji: '🚦', description: 'Reclassify or remove the priority (0 = highest, 5 = lowest)' },
@@ -1461,7 +1462,7 @@ export class BotReportActions {
     }
 
     const [action] = interaction.values;
-    if (!['assign', 'close', 'merge', 'waituser', 'waitdev', 'snooze', 'rename', 'priority'].includes(action)) {
+    if (!['assign', 'close', 'merge', 'waituser', 'waitdev', 'askreport', 'snooze', 'rename', 'priority'].includes(action)) {
       await interaction.reply({ content: 'Invalid action.', flags: MessageFlags.Ephemeral });
       return;
     }
@@ -1531,6 +1532,33 @@ export class BotReportActions {
       } catch (err) {
         log.warn({ err, threadId: thread.id }, 'Failed to restore driving report');
         await interaction.editReply({ content: 'Could not confirm the status change. Check the driving thread and retry.' });
+      }
+      return;
+    }
+
+    if (action === 'askreport') {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      if (thread.archived || thread.locked) {
+        await interaction.editReply({ content: 'Reopen this report first, then request an additional report.' });
+        return;
+      }
+      try {
+        const submitterId = await resolveSubmitterId(thread, guild);
+        const embed = new EmbedBuilder()
+          .setColor(COLORS.amber)
+          .setTitle('More details requested')
+          .setDescription('Please tap **Additional Report** below and add the route from this drive. In the details, tell us what you did, what happened, and what you expected instead.')
+          .setTimestamp();
+        await thread.send({
+          content: submitterId ? `<@${submitterId}>` : undefined,
+          embeds: [embed],
+          components: [buildActionRow(interaction.customId.replace('staff_select_', ''))],
+          allowedMentions: { users: submitterId ? [submitterId] : [] },
+        });
+        await interaction.editReply({ content: submitterId ? `Asked <@${submitterId}> for an additional report.` : 'Posted the request, but could not find the reporter to ping.' });
+      } catch (err) {
+        log.warn({ err, threadId: thread.id }, 'Failed to request additional report');
+        await interaction.editReply({ content: 'Could not post the request. Check the thread and retry.' });
       }
       return;
     }
