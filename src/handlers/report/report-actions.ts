@@ -391,9 +391,12 @@ export async function finalizeWaitUser(thread: ThreadChannel, forum: ForumChanne
   await setThreadStatusEmoji(thread, 'waiting-for-user');
 
   const needsRoute = params.mode !== 'anytime';
+  const details = params.mode === 'details';
   let action = params.mode === 'anytime'
     ? "Click **Ready** below when you've tested and have feedback to share (no @pings please)."
-    : "A **new route** is needed to reopen this report. Click **Send Route** below to submit one once you've tested (no @pings please).";
+    : details
+      ? 'Please tap **Additional Report** below and add the route from this drive. In the details, tell us what you did, what happened, and what you expected instead (no @pings please).'
+      : "A **new route** is needed to reopen this report. Click **Send Route** below to submit one once you've tested (no @pings please).";
 
   let intro = '';
   let required = '';
@@ -427,9 +430,9 @@ export async function finalizeWaitUser(thread: ThreadChannel, forum: ForumChanne
   const buttons = [
     new ButtonBuilder()
       .setCustomId(`ready_${params.mode}_${readyAudience}_${params.ticketId}_${params.submitterId}`)
-      .setLabel(needsRoute ? 'Send Route' : 'Ready')
+      .setLabel(details ? 'Additional Report' : needsRoute ? 'Send Route' : 'Ready')
       .setStyle(ButtonStyle.Success)
-      .setEmoji(needsRoute ? '🛣️' : '✅'),
+      .setEmoji(details ? '📝' : needsRoute ? '🛣️' : '✅'),
   ];
   if (params.submitterId) {
     buttons.push(
@@ -1543,19 +1546,15 @@ export class BotReportActions {
         return;
       }
       try {
+        const forum = await getForum(guild, loadConfig().forumChannelId);
+        if (!forum) {
+          await interaction.editReply({ content: 'Forum channel not found. Contact an admin.' });
+          return;
+        }
+        const ticketId = interaction.customId.replace('staff_select_', '');
         const submitterId = await resolveSubmitterId(thread, guild);
-        const embed = new EmbedBuilder()
-          .setColor(COLORS.amber)
-          .setTitle('More details requested')
-          .setDescription('Please tap **Additional Report** below and add the route from this drive. In the details, tell us what you did, what happened, and what you expected instead.')
-          .setTimestamp();
-        await thread.send({
-          content: submitterId ? `<@${submitterId}>` : undefined,
-          embeds: [embed],
-          components: [buildActionRow(interaction.customId.replace('staff_select_', ''))],
-          allowedMentions: { users: submitterId ? [submitterId] : [] },
-        });
-        await interaction.editReply({ content: submitterId ? `Asked <@${submitterId}> for an additional report.` : 'Posted the request, but could not find the reporter to ping.' });
+        await finalizeWaitUser(thread, forum, { mode: 'details', audience: 'any', message: '', submitterId, ticketId });
+        await interaction.editReply({ content: 'Report marked **WAITING FOR USER** and the reporter was asked for an additional report.' });
       } catch (err) {
         log.warn({ err, threadId: thread.id }, 'Failed to request additional report');
         await interaction.editReply({ content: 'Could not post the request. Check the thread and retry.' });
@@ -1969,7 +1968,7 @@ export class BotReportActions {
 
     // additional_report_modal_ready_<ticketId>_<msgId> reopens a WAITING FOR USER report
     const ready = interaction.customId.startsWith('additional_report_modal_ready_');
-    const readyMsgId = ready ? interaction.customId.split('_')[5] : null;
+    let readyMsgId = ready ? interaction.customId.split('_')[5] : null;
 
     const routeId = interaction.fields.getTextInputValue('route_id');
     const details = interaction.fields.getTextInputValue('details');
@@ -1992,6 +1991,8 @@ export class BotReportActions {
       await interaction.editReply({ content: 'Could not resolve guild.' });
       return;
     }
+
+    readyMsgId ??= (await findOpenReadyPrompt(thread))?.id ?? null;
 
     await submitAdditionalReport({
       interaction, thread, guild, userId: interaction.user.id,

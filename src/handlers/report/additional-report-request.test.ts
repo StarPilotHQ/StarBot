@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { GuildMember } from 'discord.js';
+import { Collection, ForumChannel, GuildMember } from 'discord.js';
 
 vi.mock('../../store.js', () => ({ createStore: () => ({ get: async () => undefined, set: async () => {}, delete: async () => true }) }));
 vi.mock('../../logger.js', () => ({
@@ -12,37 +12,73 @@ vi.mock('../../wiki/searcher.js', () => ({ searchWiki: vi.fn(), formatWikiResult
 vi.mock('../../integrations/vikunja/sync.js', () => ({
   queueVikunjaSync: vi.fn(), queueVikunjaRelation: vi.fn(), queueVikunjaEmbedComment: vi.fn(),
 }));
+vi.mock('../../comma.js', () => ({
+  normalizeRouteInput: (s: string) => s,
+  parseRouteComponents: () => ({ provider: 'comma' }),
+  parseNormalizedRoute: () => ({ dongleId: 'd', routeName: 'r' }),
+  validateRoute: async () => ({ valid: true, public: true, rlogsAvailable: true }),
+  computeRouteLogIssues: () => [],
+  extractRouteIds: () => [],
+  replaceRouteIds: (s: string) => s,
+  fetchRouteCommitInfo: vi.fn(),
+}));
+vi.mock('./route-tracker.js', async importOriginal => ({
+  ...await importOriginal<typeof import('./route-tracker.js')>(),
+  addAdditionalRoutesToTracker: vi.fn(),
+}));
 
 import { BotReportActions } from './report-actions.js';
+import { StoredReport } from './report-store.js';
+import * as titles from './title-sync.js';
 
-function setup(roles = ['staff']) {
+const tagNames = ['OPEN', 'WAITING FOR DEV', 'WAITING FOR USER', 'IN PROGRESS', 'BUG'];
+
+function setup(roles = ['staff'], applied = ['OPEN', 'WAITING FOR DEV', 'BUG']) {
+  const forum = Object.create(ForumChannel.prototype, {
+    id: { value: 'forum' },
+    availableTags: { value: tagNames.map(name => ({ id: name, name })) },
+  });
   const member = Object.create(GuildMember.prototype, { roles: { value: { cache: new Set(roles) } } });
+  const history = new Collection<string, unknown>();
   const thread = {
-    id: '12345678', parentId: 'forum', isThread: () => true, appliedTags: [], archived: false, locked: false,
-    fetchStarterMessage: async () => ({ embeds: [{ fields: [{ name: 'By', value: '<@42>' }] }] }),
-    send: vi.fn(),
+    id: '12345678', name: 'Bug Report', parentId: 'forum', isThread: () => true, appliedTags: applied,
+    archived: false, locked: false, url: 'https://discord.com/channels/g/12345678',
+    client: { user: { id: 'bot' } },
+    fetchStarterMessage: async () => ({
+      embeds: [{ fields: [{ name: 'By', value: '<@42>' }, { name: '​', value: '[Mods Route Tracker →](https://discord.com/channels/g/777)' }] }],
+    }),
+    messages: { fetch: vi.fn(async (id?: unknown) => (typeof id === 'string' ? history.get(id) : history)) },
+    setAppliedTags: vi.fn(async (tags: string[]) => { thread.appliedTags = tags; }),
+    send: vi.fn(async () => ({ id: '9000001', url: 'https://discord.com/channels/g/12345678/9000001', edit: vi.fn() })),
   };
   const interaction = {
-    member, guild: {}, channel: thread, customId: 'staff_select_123', values: ['askreport'],
+    member, guild: { channels: { cache: new Map([['forum', forum]]) } }, channel: thread,
+    customId: 'staff_select_123', values: ['askreport'], user: { id: '42' },
     reply: vi.fn(), deferReply: vi.fn(), editReply: vi.fn(),
   };
-  const bot = new BotReportActions();
-  return { thread, interaction, bot };
+  vi.spyOn(titles, 'setThreadStatusEmoji').mockResolvedValue(undefined);
+  vi.spyOn(StoredReport, 'syncFromThread').mockResolvedValue(null);
+  vi.spyOn(StoredReport, 'update').mockResolvedValue(null);
+  vi.spyOn(StoredReport, 'get').mockResolvedValue(null);
+  return { thread, interaction, history, bot: new BotReportActions() };
 }
 
-it('offers staff the request and pings only the reporter above the Additional Report button', async () => {
+it('marks the report WAITING FOR USER and asks the reporter for an Additional Report', async () => {
   const { thread, interaction, bot } = setup();
   await bot.staffActions({ ...interaction, customId: 'staff_actions_123' } as never);
   expect(interaction.reply.mock.calls[0][0].components[0].toJSON().components[0].options)
     .toContainEqual(expect.objectContaining({ value: 'askreport', label: 'Request Additional Report' }));
   await bot.staffSelect(interaction as never);
+  expect(thread.appliedTags).toEqual(['OPEN', 'BUG', 'WAITING FOR USER']);
+  expect(titles.setThreadStatusEmoji).toHaveBeenCalledWith(thread, 'waiting-for-user');
   const sent = thread.send.mock.calls[0][0];
   expect(sent.content).toBe('<@42>');
   expect(sent.allowedMentions).toEqual({ users: ['42'] });
   expect(sent.embeds[0].toJSON().description).toContain('tap **Additional Report** below');
-  const buttons = sent.components[0].toJSON().components;
-  expect(buttons.map((b: { custom_id: string }) => b.custom_id)).toEqual(['additional_report_123', 'staff_actions_123']);
-  expect(interaction.editReply).toHaveBeenCalledWith({ content: 'Asked <@42> for an additional report.' });
+  const [ready] = sent.components[0].toJSON().components;
+  expect(ready).toMatchObject({ label: 'Additional Report', custom_id: 'ready_details_any_123_42' });
+  expect(interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('WAITING FOR USER') });
+  vi.restoreAllMocks();
 });
 
 it('rejects non-staff and closed reports without posting', async () => {
@@ -55,4 +91,24 @@ it('rejects non-staff and closed reports without posting', async () => {
   expect(closed.interaction.editReply).toHaveBeenCalledWith({ content: expect.stringContaining('Reopen this report first') });
   expect(outsider.thread.send).not.toHaveBeenCalled();
   expect(closed.thread.send).not.toHaveBeenCalled();
+  expect(closed.thread.setAppliedTags).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+it('an Additional Report on a waiting report moves it back to WAITING FOR DEV', async () => {
+  const { thread, interaction, history, bot } = setup(['staff'], ['OPEN', 'WAITING FOR USER', 'BUG']);
+  const prompt = {
+    id: '555', author: { id: 'bot' }, components: [{}], embeds: [{ title: '🧪 Waiting for User', data: {} }], edit: vi.fn(async () => {}),
+  };
+  history.set('555', prompt);
+  const modal = {
+    ...interaction, customId: 'additional_report_modal_1',
+    fields: { getTextInputValue: (id: string) => (id === 'route_id' ? 'd/r' : 'it braked hard') },
+  };
+  await bot.additionalReportModal(modal as never);
+  expect(thread.appliedTags).toEqual(['OPEN', 'BUG', 'WAITING FOR DEV']);
+  expect(titles.setThreadStatusEmoji).toHaveBeenCalledWith(thread, 'waiting-for-dev');
+  expect(prompt.edit).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
+  expect(modal.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('WAITING FOR DEV') }));
+  vi.restoreAllMocks();
 });
