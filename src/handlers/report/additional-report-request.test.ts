@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { Collection, ForumChannel, GuildMember } from 'discord.js';
+import { Collection, ComponentType, ForumChannel, GuildMember } from 'discord.js';
 
 vi.mock('../../store.js', () => ({ createStore: () => ({ get: async () => undefined, set: async () => {}, delete: async () => true }) }));
 vi.mock('../../logger.js', () => ({
@@ -110,5 +110,47 @@ it('an Additional Report on a waiting report moves it back to WAITING FOR DEV', 
   expect(titles.setThreadStatusEmoji).toHaveBeenCalledWith(thread, 'waiting-for-dev');
   expect(prompt.edit).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
   expect(modal.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('WAITING FOR DEV') }));
+  vi.restoreAllMocks();
+});
+
+function waitingPrompt(audience: string, open = true) {
+  return {
+    id: '555', author: { id: 'bot' }, embeds: [{ title: '🧪 Waiting for User', data: {} }], edit: vi.fn(async () => {}),
+    components: open ? [{ type: ComponentType.ActionRow, components: [{ customId: `ready_route_${audience}_123_42` }] }] : [],
+  };
+}
+
+function additionalReport(interaction: object, user: string, customId = 'additional_report_modal_1') {
+  return {
+    ...interaction, customId, user: { id: user },
+    member: Object.create(GuildMember.prototype, { roles: { value: { cache: new Set() } } }),
+    editReply: vi.fn(),
+    fields: { getTextInputValue: (id: string) => (id === 'route_id' ? 'd/r' : 'details') },
+  };
+}
+
+it('only the submitter or staff can answer a submitter-only prompt with a plain Additional Report', async () => {
+  const { thread, interaction, history, bot } = setup(['staff'], ['OPEN', 'WAITING FOR USER', 'BUG']);
+  const prompt = waitingPrompt('sub');
+  history.set('555', prompt);
+  await bot.additionalReportModal(additionalReport(interaction, '99') as never);
+  expect(thread.send).toHaveBeenCalled();
+  expect(thread.appliedTags).toEqual(['OPEN', 'WAITING FOR USER', 'BUG']);
+  expect(prompt.edit).not.toHaveBeenCalled();
+  await bot.additionalReportModal(additionalReport(interaction, '42') as never);
+  expect(thread.appliedTags).toEqual(['OPEN', 'BUG', 'WAITING FOR DEV']);
+  vi.restoreAllMocks();
+});
+
+it('a second submission against an answered prompt does not repeat the status change', async () => {
+  const { thread, interaction, history, bot } = setup(['staff'], ['OPEN', 'WAITING FOR USER', 'BUG']);
+  const prompt = waitingPrompt('any', false);
+  history.set('555', prompt);
+  const modal = additionalReport(interaction, '42', 'additional_report_modal_ready_123_555');
+  await bot.additionalReportModal(modal as never);
+  expect(thread.send).toHaveBeenCalledTimes(1);
+  expect(thread.appliedTags).toEqual(['OPEN', 'WAITING FOR USER', 'BUG']);
+  expect(prompt.edit).not.toHaveBeenCalled();
+  expect(modal.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.not.stringContaining('WAITING FOR DEV') }));
   vi.restoreAllMocks();
 });

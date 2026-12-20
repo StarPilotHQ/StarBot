@@ -353,6 +353,19 @@ export async function findOpenReadyPrompt(thread: ThreadChannel): Promise<Messag
   return messages.find(m => isOpenReadyPrompt(m, botId)) ?? null;
 }
 
+async function readyPromptAccepts(thread: ThreadChannel, msgId: string, userId: string, member: unknown): Promise<boolean> {
+  const msg = await thread.messages.fetch(msgId).catch(() => null);
+  if (!msg || !isOpenReadyPrompt(msg, thread.client.user?.id)) return false;
+  const readyId = msg.components
+    .filter(row => row.type === ComponentType.ActionRow)
+    .flatMap(row => (row as ActionRow<MessageActionRowComponent>).components)
+    .map(c => c.customId ?? '')
+    .find(id => id.startsWith('ready_')) ?? '';
+  const [, , audience, , submitterId] = readyId.split('_');
+  if (audience !== 'sub' || userId === submitterId) return true;
+  return member instanceof GuildMember && hasStaffRole(member);
+}
+
 async function clearOpenWaitUserPrompts(thread: ThreadChannel): Promise<void> {
   // Superseding staff actions cancel the watch even if Discord history is unavailable.
   await cancelCommitWatch(thread.id);
@@ -828,7 +841,8 @@ export async function submitAdditionalReport(params: {
   ready: { readyMsgId: string } | null;
   force: boolean;
 }): Promise<void> {
-  const { interaction, thread, guild, userId, routeInput, details, ready, force } = params;
+  const { interaction, thread, guild, userId, routeInput, details, force } = params;
+  let { ready } = params;
   log.info({ userId, threadId: thread.id, routeInput, details, ready: !!ready, force }, 'Additional report submitted');
   const reply = (content: string) => interaction.editReply({ content, components: [] });
 
@@ -884,6 +898,8 @@ export async function submitAdditionalReport(params: {
       return;
     }
   }
+
+  if (ready && !await readyPromptAccepts(thread, ready.readyMsgId, userId, interaction.member)) ready = null;
 
   if (ready) {
     const req = await readyReqStore.get(ready.readyMsgId);
