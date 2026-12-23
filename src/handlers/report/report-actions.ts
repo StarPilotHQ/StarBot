@@ -477,6 +477,13 @@ export async function finalizeWaitUser(thread: ThreadChannel, forum: ForumChanne
 // "From commit newer than now" with the commit watcher configured: the report
 // stays dev-side (⚪ fix-incoming, IN PROGRESS tag) until the commit watcher
 // finishes the notification delay.
+async function markFixIncoming(thread: ThreadChannel, forum: ForumChannel, params: Omit<WaitUserParams, 'mode'>): Promise<string> {
+  const result = await finalizeWaitUser(thread, forum, { ...params, mode: 'newernow' });
+  return result.applied === 'fix-incoming'
+    ? `Report marked **fix incoming** (⚪) - watching \`${loadConfig().uatWaitRepo ?? loadConfig().mainRepo}#${loadConfig().uatWaitBranch}\` for the next commit; the user will be prompted then.`
+    : `Report marked **WAITING FOR USER** - required a build newer than the latest commit${result.requiredDate ? ` as of ${discordTimestamp(result.requiredDate)}` : ''}.`;
+}
+
 async function finalizeFixIncoming(thread: ThreadChannel, forum: ForumChannel, params: WaitUserParams): Promise<void> {
   await clearOpenWaitUserPrompts(thread);
 
@@ -768,35 +775,38 @@ interface StaffActionContext {
   ticketId: string;
 }
 
-// Must not defer: callers showModal on success, which fails on an acknowledged interaction.
-async function resolveStaffActionContext(interaction: MessageContextMenuCommandInteraction): Promise<StaffActionContext | null> {
+// Context menus must stay unacknowledged for showModal. /next defers before fetching the starter.
+async function resolveStaffActionContext(interaction: MessageContextMenuCommandInteraction | CommandInteraction): Promise<StaffActionContext | null> {
+  const reject = (content: string) => interaction.deferred
+    ? interaction.editReply({ content })
+    : interaction.reply({ content, flags: MessageFlags.Ephemeral });
   const thread = interaction.channel;
   if (!thread?.isThread()) {
-    await interaction.reply({ content: 'This can only be used inside a report thread.', flags: MessageFlags.Ephemeral });
+    await reject('This can only be used inside a report thread.');
     return null;
   }
 
   const guild = interaction.guild;
   if (!guild) {
-    await interaction.reply({ content: 'Could not resolve guild.', flags: MessageFlags.Ephemeral });
+    await reject('Could not resolve guild.');
     return null;
   }
 
   const starter = await thread.fetchStarterMessage().catch(() => null);
   const ticketId = ticketIdFromStarter(starter);
   if (!ticketId) {
-    await interaction.reply({ content: 'This thread is not a report thread (no Staff Actions button found in its starter message).', flags: MessageFlags.Ephemeral });
+    await reject('This thread is not a report thread (no Staff Actions button found in its starter message).');
     return null;
   }
 
   if (await getScheduledClose(thread.id)) {
-    await interaction.reply({ content: 'This report is closing soon - staff actions are locked until then.', flags: MessageFlags.Ephemeral });
+    await reject('This report is closing soon - staff actions are locked until then.');
     return null;
   }
 
   const pendingSnooze = await getScheduledSnooze(thread.id);
   if (pendingSnooze) {
-    await interaction.reply({ content: snoozeLockMsg(pendingSnooze), flags: MessageFlags.Ephemeral });
+    await reject(snoozeLockMsg(pendingSnooze));
     return null;
   }
 
@@ -1085,11 +1095,7 @@ export class BotReportActions {
     }
 
     if (mode === 'newernow') {
-      // finalizeWaitUser owns the fork: fix-incoming when the watcher is configured
-      const result = await finalizeWaitUser(thread, forum, { mode, audience, message, submitterId, ticketId });
-      const content = result.applied === 'fix-incoming'
-        ? `Report marked **fix incoming** (⚪) - watching \`${loadConfig().uatWaitRepo ?? loadConfig().mainRepo}#${loadConfig().uatWaitBranch}\` for the next commit; the user will be prompted then.`
-        : `Report marked **WAITING FOR USER** - required a build newer than the latest commit${result.requiredDate ? ` as of ${discordTimestamp(result.requiredDate)}` : ''}.`;
+      const content = await markFixIncoming(thread, forum, { audience, message, submitterId, ticketId });
       await interaction.editReply({ content, components: [] });
       return;
     }
@@ -2339,6 +2345,30 @@ export class ReportCommands {
     await scheduleBadgeBackfill(threadIds);
     log.info({ userId: interaction.user.id, targetId, queued: threadIds.length }, 'Assignee emoji changed');
     await respond(`${result} Open assigned reports will update shortly; recently renamed ones can take 10 minutes or so, and inactive posts update once they're unarchived.`);
+  }
+}
+
+@Discord()
+@Guild(guildId)
+export class NextCommand {
+  @Slash({ name: 'next', description: 'Mark this report as Fix Incoming and request testing after the next commit', defaultMemberPermissions: PermissionFlagsBits.ManageThreads })
+  async next(interaction: CommandInteraction) {
+    if (!(interaction.member instanceof GuildMember) || !hasStaffRole(interaction.member)) {
+      await interaction.reply({ content: 'Only staff can request user testing.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const ctx = await resolveStaffActionContext(interaction);
+    if (!ctx) return;
+    const { thread, guild, ticketId } = ctx;
+    const forum = await getForum(guild, loadConfig().forumChannelId);
+    if (!forum || thread.parentId !== forum.id) {
+      await interaction.editReply({ content: 'Use this command in a report thread in the reports forum.' });
+      return;
+    }
+    const submitterId = await resolveSubmitterId(thread, guild);
+    const content = await markFixIncoming(thread, forum, { ticketId, submitterId, audience: 'any', message: '' });
+    await interaction.editReply({ content });
   }
 }
 
