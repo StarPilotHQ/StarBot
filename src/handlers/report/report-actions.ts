@@ -474,6 +474,50 @@ export async function finalizeWaitUser(thread: ThreadChannel, forum: ForumChanne
   return { applied: 'waiting-for-user', requiredDate };
 }
 
+async function requestTesting(
+  interaction: ModalSubmitInteraction | CommandInteraction,
+  thread: ThreadChannel,
+  forum: ForumChannel,
+  { mode, audience, message, submitterId, ticketId }: WaitUserParams,
+) {
+  if (mode === 'newernow') {
+    const content = await markFixIncoming(thread, forum, { audience, message, submitterId, ticketId });
+    await interaction.editReply({ content, components: [] });
+    return;
+  }
+
+  if (mode === 'newer') {
+    const choices = await fetchCommitChoices();
+    if (choices.length === 0) {
+      await interaction.editReply({ content: "Couldn't reach GitHub or GitLab to list commits. Try again in a moment.", components: [] });
+      return;
+    }
+    await waitCommitStore.set(interaction.id, { message, audience, submitterId, ticketId, threadId: thread.id, choices });
+    const select = new StringSelectMenuBuilder()
+      .setCustomId(`wcommit_${interaction.id}`)
+      .setPlaceholder('Select the minimum required commit…')
+      .addOptions(choices.map(c => {
+        const label = `${c.branch} ${c.short} - ${c.subject}`;
+        // plain text only - Discord doesn't render <t:…> markup in option descriptions
+        const when = c.date ? c.date.replace('T', ' ').replace(/Z$/, ' UTC') : null;
+        const ago = c.date ? timeAgo(c.date) : null;
+        return {
+          label: label.length > 100 ? label.slice(0, 99) + '…' : label,
+          value: c.sha,
+          description: when ? (ago ? `${when} - ${ago}` : when) : undefined,
+        };
+      }));
+    await interaction.editReply({
+      content: 'Pick the commit the new route must be on (or newer):',
+      components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select)],
+    });
+    return;
+  }
+
+  await finalizeWaitUser(thread, forum, { mode, audience, message, submitterId, ticketId });
+  await interaction.editReply({ content: 'Report marked **WAITING FOR USER**.', components: [] });
+}
+
 // "From commit newer than now" with the commit watcher configured: the report
 // stays dev-side (⚪ fix-incoming, IN PROGRESS tag) until the commit watcher
 // finishes the notification delay.
@@ -775,7 +819,7 @@ interface StaffActionContext {
   ticketId: string;
 }
 
-// Context menus must stay unacknowledged for showModal. /next defers before fetching the starter.
+// Context menus must stay unacknowledged for showModal. Slash commands defer before fetching the starter.
 async function resolveStaffActionContext(interaction: MessageContextMenuCommandInteraction | CommandInteraction): Promise<StaffActionContext | null> {
   const reject = (content: string) => interaction.deferred
     ? interaction.editReply({ content })
@@ -1094,42 +1138,7 @@ export class BotReportActions {
       return;
     }
 
-    if (mode === 'newernow') {
-      const content = await markFixIncoming(thread, forum, { audience, message, submitterId, ticketId });
-      await interaction.editReply({ content, components: [] });
-      return;
-    }
-
-    if (mode === 'newer') {
-      const choices = await fetchCommitChoices();
-      if (choices.length === 0) {
-        await interaction.editReply({ content: "Couldn't reach GitHub or GitLab to list commits. Try again in a moment.", components: [] });
-        return;
-      }
-      await waitCommitStore.set(interaction.id, { message, audience, submitterId, ticketId, threadId: thread.id, choices });
-      const select = new StringSelectMenuBuilder()
-        .setCustomId(`wcommit_${interaction.id}`)
-        .setPlaceholder('Select the minimum required commit…')
-        .addOptions(choices.map(c => {
-          const label = `${c.branch} ${c.short} - ${c.subject}`;
-          // plain text only - Discord doesn't render <t:…> markup in option descriptions
-          const when = c.date ? c.date.replace('T', ' ').replace(/Z$/, ' UTC') : null;
-          const ago = c.date ? timeAgo(c.date) : null;
-          return {
-            label: label.length > 100 ? label.slice(0, 99) + '…' : label,
-            value: c.sha,
-            description: when ? (ago ? `${when} - ${ago}` : when) : undefined,
-          };
-        }));
-      await interaction.editReply({
-        content: 'Pick the commit the new route must be on (or newer):',
-        components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select)],
-      });
-      return;
-    }
-
-    await finalizeWaitUser(thread, forum, { mode, audience, message, submitterId, ticketId });
-    await interaction.editReply({ content: 'Report marked **WAITING FOR USER**.', components: [] });
+    await requestTesting(interaction, thread, forum, { mode, audience, message, submitterId, ticketId });
   }
 
   @SelectMenuComponent({ id: /^wcommit_/ })
@@ -2350,9 +2359,28 @@ export class ReportCommands {
 
 @Discord()
 @Guild(guildId)
-export class NextCommand {
+export class TestingShortcuts {
   @Slash({ name: 'next', description: 'Mark this report as Fix Incoming and request testing after the next commit', defaultMemberPermissions: PermissionFlagsBits.ManageThreads })
-  async next(interaction: CommandInteraction) {
+  next(interaction: CommandInteraction) {
+    return this.request(interaction, 'newernow');
+  }
+
+  @Slash({ name: 'logs', description: 'Request a new route to reopen this report', defaultMemberPermissions: PermissionFlagsBits.ManageThreads })
+  logs(interaction: CommandInteraction) {
+    return this.request(interaction, 'route');
+  }
+
+  @Slash({ name: 'ready', description: 'Let the user reopen this report anytime without a new route', defaultMemberPermissions: PermissionFlagsBits.ManageThreads })
+  ready(interaction: CommandInteraction) {
+    return this.request(interaction, 'anytime');
+  }
+
+  @Slash({ name: 'update', description: 'Choose the minimum commit for a new route on this report', defaultMemberPermissions: PermissionFlagsBits.ManageThreads })
+  update(interaction: CommandInteraction) {
+    return this.request(interaction, 'newer');
+  }
+
+  private async request(interaction: CommandInteraction, mode: 'newernow' | 'route' | 'anytime' | 'newer') {
     if (!(interaction.member instanceof GuildMember) || !hasStaffRole(interaction.member)) {
       await interaction.reply({ content: 'Only staff can request user testing.', flags: MessageFlags.Ephemeral });
       return;
@@ -2367,8 +2395,7 @@ export class NextCommand {
       return;
     }
     const submitterId = await resolveSubmitterId(thread, guild);
-    const content = await markFixIncoming(thread, forum, { ticketId, submitterId, audience: 'any', message: '' });
-    await interaction.editReply({ content });
+    await requestTesting(interaction, thread, forum, { mode, ticketId, submitterId, audience: 'any', message: '' });
   }
 }
 

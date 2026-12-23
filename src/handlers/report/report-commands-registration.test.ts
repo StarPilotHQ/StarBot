@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
-import { type CommandInteraction, GuildMember, PermissionFlagsBits } from 'discord.js';
+import { type CommandInteraction, type StringSelectMenuInteraction, GuildMember, PermissionFlagsBits } from 'discord.js';
 import { MetadataStorage } from 'discordx';
 
-vi.mock('../../store.js', () => ({ createStore: () => ({ get: async () => undefined, set: async () => {}, delete: async () => true }) }));
+vi.mock('../../store.js', () => ({ createStore: () => {
+  const data = new Map();
+  return { get: async (k: string) => data.get(k), set: async (k: string, v: unknown) => data.set(k, v), delete: async (k: string) => data.delete(k) };
+} }));
 vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: () => {}, error: () => {}, info: () => {}, debug: () => {} }),
 }));
@@ -15,7 +18,8 @@ vi.mock('../../integrations/vikunja/sync.js', () => ({
   queueVikunjaSync: vi.fn(), queueVikunjaRelation: vi.fn(), queueVikunjaEmbedComment: vi.fn(),
 }));
 
-import { NextCommand } from './report-actions.js';
+import * as github from '../../github.js';
+import { BotReportActions, TestingShortcuts } from './report-actions.js';
 import './default-assignee-command.js';
 import * as watches from './uat-wait.js';
 import * as titles from './title-sync.js';
@@ -47,11 +51,11 @@ it('is loaded by the entrypoint', () => {
   expect(entrypoint).toMatch(/^import '\.\/handlers\/report\/default-assignee-command\.js';$/m);
 });
 
-function nextInteraction(staff = true) {
+function staffInteraction(staff = true) {
   const member = Object.create(GuildMember.prototype);
   Object.defineProperty(member, 'roles', { value: { cache: new Set(staff ? ['staff'] : ['scholar']) } });
   return {
-    member, guild: {}, reply: vi.fn(), editReply: vi.fn(), deferred: false,
+    id: 'choice', member, guild: {}, reply: vi.fn(), editReply: vi.fn(), deferred: false,
     async deferReply() { this.deferred = true; },
     channel: {
       id: 'thread', parentId: 'forum', isThread: () => true,
@@ -65,37 +69,73 @@ function nextInteraction(staff = true) {
   };
 }
 
-it('registers /next as a standalone guild command with the staff menu permissions', async () => {
+it('registers all staff shortcuts with the staff menu permissions', async () => {
   await MetadataStorage.instance.build();
-  const next = MetadataStorage.instance.applicationCommandSlashes.find(c => c.name === 'next')!;
-  expect(next.guilds).toEqual(['g']);
-  expect(await next.toJSON()).toMatchObject({ defaultMemberPermissions: PermissionFlagsBits.ManageThreads });
+  for (const name of ['next', 'logs', 'ready', 'update']) {
+    const command = MetadataStorage.instance.applicationCommandSlashes.find(c => c.name === name)!;
+    expect(command.guilds).toEqual(['g']);
+    expect(await command.toJSON()).toMatchObject({ defaultMemberPermissions: PermissionFlagsBits.ManageThreads });
+  }
 });
 
 it('rejects non-staff and locked threads before posting', async () => {
-  const cmd = new NextCommand();
-  const denied = nextInteraction(false);
+  const cmd = new TestingShortcuts();
+  const denied = staffInteraction(false);
   await cmd.next(denied as unknown as CommandInteraction);
   expect(denied.reply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Only staff') }));
-  const locked = nextInteraction();
+  const locked = staffInteraction();
   vi.spyOn(closing, 'getScheduledClose').mockResolvedValueOnce({} as never);
   await cmd.next(locked as unknown as CommandInteraction);
   expect(locked.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('closing soon') }));
   expect(locked.channel.send).not.toHaveBeenCalled();
 });
 
-it('marks Fix Incoming and watches the next commit without a modal', async () => {
+function mockForum() {
   vi.spyOn(tracker, 'getForum').mockResolvedValue({ id: 'forum' } as never);
   vi.spyOn(tags, 'ensureForumTag').mockResolvedValue({} as never);
   vi.spyOn(service, 'swapForumTags').mockResolvedValue(undefined);
   vi.spyOn(titles, 'setThreadStatusEmoji').mockResolvedValue(undefined);
   vi.spyOn(StoredReport, 'syncFromThread').mockResolvedValue(undefined);
+}
+
+it('marks Fix Incoming and watches the next commit without a modal', async () => {
+  mockForum();
   const watch = vi.spyOn(watches, 'watchCommit').mockResolvedValue(undefined);
-  const interaction = nextInteraction();
-  await new NextCommand().next(interaction as unknown as CommandInteraction);
+  const interaction = staffInteraction();
+  await new TestingShortcuts().next(interaction as unknown as CommandInteraction);
   expect(interaction.channel.send).toHaveBeenCalledTimes(1);
   expect(watch).toHaveBeenCalledWith('thread', expect.objectContaining({
     ticketId: '42', submitterId: '123', audience: 'any', staffMessage: '', msgId: 'prompt',
   }));
   expect(interaction.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('fix incoming') }));
+});
+
+it.each([
+  ['logs', 'route', 'Send Route'],
+  ['ready', 'anytime', 'Ready'],
+] as const)('/%s posts the matching response button immediately', async (command, mode, label) => {
+  mockForum();
+  const interaction = staffInteraction();
+  await new TestingShortcuts()[command](interaction as unknown as CommandInteraction);
+  const post = interaction.channel.send.mock.calls[0][0];
+  expect(post.components[0].toJSON().components[0]).toMatchObject({ label, custom_id: `ready_${mode}_any_42_123` });
+});
+
+it('/update waits for staff to choose the minimum commit before requesting a route', async () => {
+  mockForum();
+  const choices = ['a', 'b'].map(c => ({
+    sha: c.repeat(40), short: c.repeat(7), subject: 'Test fix', branch: 'testing', date: '2026-12-01T00:00:00Z',
+  }));
+  vi.spyOn(github, 'fetchCommitChoices').mockResolvedValueOnce(choices);
+  const interaction = staffInteraction();
+  await new TestingShortcuts().update(interaction as unknown as CommandInteraction);
+  expect(interaction.channel.send).not.toHaveBeenCalled();
+  const picker = interaction.editReply.mock.calls[0][0].components[0].toJSON().components[0];
+  expect(picker.options.map((o: { value: string }) => o.value)).toEqual(choices.map(c => c.sha));
+  await new BotReportActions().handleWaitCommitSelect({
+    ...interaction, customId: picker.custom_id, values: [choices[1].sha], deferUpdate: vi.fn(),
+  } as unknown as StringSelectMenuInteraction);
+  const post = interaction.channel.send.mock.calls[0][0];
+  expect(post.embeds[0].toJSON().description).toContain(choices[1].short);
+  expect(post.components[0].toJSON().components[0].custom_id).toBe('ready_newer_any_42_123');
 });
