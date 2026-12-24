@@ -155,6 +155,14 @@ async function applyReportAssignee(
 
 const RENAME_OPTION = { label: 'Rename Thread', value: 'rename', emoji: '✏️', description: "Change this report thread's title" };
 
+function staffActionsButton(ticketId: string): ButtonBuilder {
+  return new ButtonBuilder().setCustomId(`staff_actions_${ticketId}`).setLabel('Staff Actions').setStyle(ButtonStyle.Primary).setEmoji('🛠️');
+}
+
+function threadTicketId(thread: ThreadChannel): string {
+  return String(parseInt(thread.id.slice(-7), 10));
+}
+
 function buildStaffActionsReply(ticketId: string, renameOnly = false) {
   const select = new StringSelectMenuBuilder()
     .setCustomId(`staff_select_${ticketId}`)
@@ -221,7 +229,7 @@ async function updateThreadButtons(thread: ThreadChannel): Promise<string | null
   if (!embed) return null;
 
   const titleMatch = embed.title?.match(/\((\d+)\)\s*$/);
-  const ticketId = titleMatch?.[1] ?? String(parseInt(thread.id.slice(-7), 10));
+  const ticketId = titleMatch?.[1] ?? threadTicketId(thread);
 
   const actionRow = buildActionRow(ticketId);
   const edited = await starter.edit({ components: [actionRow] }).catch(err => { log.warn({ err }, 'Failed to update thread buttons'); return null; });
@@ -1006,6 +1014,7 @@ export async function submitAdditionalReport(params: {
           .setCustomId(`split_${additionalReportId}`)
           .setLabel('✂️ Split to Thread')
           .setStyle(ButtonStyle.Secondary),
+        staffActionsButton(threadTicketId(thread)),
       ),
     ],
   });
@@ -1289,6 +1298,7 @@ export class BotReportActions {
       feedbackMsg = await thread.send({
         content: `<@${interaction.user.id}>`,
         embeds: [feedbackEmbed],
+        components: [new ActionRowBuilder<ButtonBuilder>().addComponents(staffActionsButton(threadTicketId(thread)))],
       }).catch(err => { log.warn({ err }, 'Failed to post ready feedback'); return null; });
 
       if (tracker) {
@@ -1329,7 +1339,7 @@ export class BotReportActions {
         await interaction.reply({
           content: 'Only the original reporter can mark this as resolved. If closing this was intentional, use **Staff Actions → Close** below.',
           components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder().setCustomId(`staff_actions_${ticketId}`).setLabel('Staff Actions').setStyle(ButtonStyle.Primary).setEmoji('🛠️'),
+            staffActionsButton(ticketId),
           )],
           flags: MessageFlags.Ephemeral,
         });
@@ -1990,7 +2000,10 @@ export class BotReportActions {
 
     const updatedAdditionalEmbed = EmbedBuilder.from(additionalEmbed!);
     updatedAdditionalEmbed.addFields({ name: '✂️ Split to', value: `[${newThread.name}](${newThread.url})`, inline: true });
-    await interaction.message.edit({ embeds: [updatedAdditionalEmbed], components: [] }).catch(err => log.warn({ err }, 'Failed to edit additional embed'));
+    await interaction.message.edit({
+      embeds: [updatedAdditionalEmbed],
+      components: [new ActionRowBuilder<ButtonBuilder>().addComponents(staffActionsButton(threadTicketId(thread)))],
+    }).catch(err => log.warn({ err }, 'Failed to edit additional embed'));
   }
 
   @ModalComponent({ id: /^additional_report_modal_/ })

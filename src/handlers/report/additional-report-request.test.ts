@@ -49,7 +49,8 @@ function setup(roles = ['staff'], applied = ['OPEN', 'WAITING FOR DEV', 'BUG']) 
     }),
     messages: { fetch: vi.fn(async (id?: unknown) => (typeof id === 'string' ? history.get(id) : history)) },
     setAppliedTags: vi.fn(async (tags: string[]) => { thread.appliedTags = tags; }),
-    send: vi.fn(async () => ({ id: '9000001', url: 'https://discord.com/channels/g/12345678/9000001', edit: vi.fn() })),
+    sentEdit: vi.fn(),
+    send: vi.fn(async () => ({ id: '9000001', url: 'https://discord.com/channels/g/12345678/9000001', edit: thread.sentEdit })),
   };
   const interaction = {
     member, guild: { channels: { cache: new Map([['forum', forum]]) } }, channel: thread,
@@ -152,5 +153,25 @@ it('a second submission against an answered prompt does not repeat the status ch
   expect(thread.appliedTags).toEqual(['OPEN', 'WAITING FOR USER', 'BUG']);
   expect(prompt.edit).not.toHaveBeenCalled();
   expect(modal.editReply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.not.stringContaining('WAITING FOR DEV') }));
+  vi.restoreAllMocks();
+});
+
+it('adds a working Staff Actions button to additional report and feedback cards', async () => {
+  const { thread, interaction, bot } = setup();
+  await bot.additionalReportModal(additionalReport(interaction, '42') as never);
+  const buttons = thread.sentEdit.mock.calls[0][0].components[0].toJSON().components;
+  expect(buttons.map((b: { custom_id: string }) => b.custom_id)).toEqual(['split_9000001', 'staff_actions_2345678']);
+
+  thread.send.mockClear();
+  await bot.handleReadyFeedbackSubmit(additionalReport(interaction, '42', 'readyfb_modal_2345678_555') as never);
+  const [feedback] = thread.send.mock.calls[0] as unknown as [{ components: { toJSON(): { components: { custom_id: string }[] } }[] }];
+  const [button] = feedback.components[0].toJSON().components;
+  expect(button.custom_id).toBe('staff_actions_2345678');
+
+  await bot.staffActions({ ...interaction, customId: button.custom_id } as never);
+  expect(interaction.reply.mock.calls[0][0].components[0].toJSON().components[0].custom_id).toBe('staff_select_2345678');
+  const outsider = setup([]);
+  await outsider.bot.staffActions({ ...outsider.interaction, customId: button.custom_id } as never);
+  expect(outsider.interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('permission') }));
   vi.restoreAllMocks();
 });
