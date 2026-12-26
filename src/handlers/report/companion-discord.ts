@@ -38,6 +38,15 @@ export function reportFromStarter(content: string, components: unknown[]) {
   const blocks=[content,...components.flatMap(texts)].filter(Boolean);
   return blocks.map(parseOpener).find(Boolean) ?? parseOpener(blocks.join('\n'));
 }
+interface StarterEmbed { description?: string | null; fields?: { name: string; value: string }[] }
+const embedField=(embed: StarterEmbed, name: string)=>embed.fields?.find(f=>f.name===name)?.value;
+export function reportFromEmbeds(embeds: StarterEmbed[]) {
+  for(const embed of embeds) {
+    const reporterId=/^<@!?(\d{17,20})>$/.exec(embedField(embed,'By')?.trim() ?? '')?.[1];
+    const publicDescription=embed.description?.trim();
+    if(reporterId && publicDescription) return { reporterId, publicDescription };
+  }
+}
 export function suggestsDriving(text: string) {
   return /\b(?:phantom brak(?:ing|es)|steering wobble|lane centering|ping[- ]pong(?:s|ing)?|brak(?:es|ing|ed) (?:hard|late|early)|steer(?:s|ing|ed) (?:hard|left|right)|longitudinal control)\b/i.test(text);
 }
@@ -62,7 +71,11 @@ async function sourceOf(thread: ThreadChannel): Promise<CompanionSource> {
   const legacyWebhooks=(process.env.COMPANION_REPORT_WEBHOOK_IDS ?? '').split(',').map(id=>id.trim()).filter(Boolean);
   const trustedLegacy=!!msg.webhookId && legacyWebhooks.includes(msg.webhookId);
   const components=msg.components.map(c=>c.toJSON());
-  const data = reportFromStarter(msg.content,components);
+  const embeds=msg.author.id===companion ? msg.embeds : [];
+  const moved=embeds.map(e=>/^\[Original driving report\]\((https:\/\/discord\.com\/channels\/(\d+)\/\d+)(?:\/\d+)?\)$/.exec(embedField(e,'Moved from')?.trim() ?? '')).find(Boolean);
+  if(moved && moved[2]===guildId())
+    throw new ReferralProblem('This report already has an [original driving ticket]('+moved[1]+'). Staff can review or reopen it there.');
+  const data = reportFromStarter(msg.content,components) ?? reportFromEmbeds(embeds);
   if(!data && msg.author.id===companion) {
     const body=[msg.content,...components.flatMap(texts)].join('\n');
     const prior=/\[Original driving report\]\((https:\/\/discord\.com\/channels\/(\d+)\/(\d+))\)\s*$/.exec(body);

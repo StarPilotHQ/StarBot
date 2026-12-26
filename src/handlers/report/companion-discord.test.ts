@@ -4,7 +4,7 @@ vi.mock('../../store.js',()=>({createStore:()=>new Map()}));
 vi.mock('../../config.js',()=>({loadConfig:()=>({guildId:'1387432184121393333',staffRole:'sage'})}));
 vi.mock('../../logger.js',()=>({createLogger:()=>({info:vi.fn(),warn:vi.fn(),error:vi.fn()})}));
 vi.mock('./title-generator.js',()=>({titleGenerator:{generate:async()=>null}}));
-import { DrivingTransfers, parseOpener, reportFromStarter, suggestsDriving } from './companion-discord.js';
+import { DrivingTransfers, parseOpener, reportFromEmbeds, reportFromStarter, suggestsDriving } from './companion-discord.js';
 import { BotReport } from './index.js';
 
 describe('Discord referral entry points',()=>{
@@ -15,7 +15,7 @@ describe('Discord referral entry points',()=>{
     const room={type:12,isSendable:()=>true,isThread:()=>true,permissionsFor:()=>({has:()=>true}),send};
     const guild={members:{me:{},fetch:async()=>({roles:{cache:new Map([['sage',true]])}})},channels:{fetch:async()=>room}};
     const thread={id,guildId,guild,parentId:'1565235002734809168',url:'https://discord.com/channels/'+guildId+'/'+id,
-      isThread:()=>true,messages:{fetch:async()=>({author:{id:'1574857862872703088'},components:[],
+      isThread:()=>true,messages:{fetch:async()=>({author:{id:'1574857862872703088'},components:[],embeds:[],
         content:'Report from <@1000000000000000042> (user)\nReference: abc\n\nSteering wobble @everyone'})}};
     const handler=new DrivingTransfers();
     const manual=()=>handler.manual({channel:thread,guild,user:{id:'staff'},deferReply:vi.fn(),editReply:vi.fn()} as unknown as CommandInteraction);
@@ -37,7 +37,7 @@ describe('Discord referral entry points',()=>{
     const guildId='1387432184121393333', threadId='1000000000000000049', reporter='1000000000000000042', bot='1574857862872703088';
     const guild={members:{fetch:async()=>({roles:{cache:new Map([['sage',true]])}})},channels:{fetch:vi.fn(async()=>null)}};
     const first={author:{id:kind==='modern'?bot:'legacy'},webhookId:kind==='modern'?null:'1000000000000000099',
-      content:'Report from <@'+reporter+'> (name)\nReference: abc\n\nStarPort test',components:[]};
+      content:'Report from <@'+reporter+'> (name)\nReference: abc\n\nStarPort test',components:[],embeds:[]};
     const history=[{author:{id:kind==='verified legacy'?bot:'untrusted'},components:[{toJSON:()=>({type:1,components:[{custom_id:'case:'+reporter+':ios:menu'}]})}]}];
     const thread={id:threadId,parentId:'1565235002734809168',guildId,guild,isThread:()=>true,
       messages:{fetch:async(arg:{message?:string})=>arg.message?first:history}};
@@ -53,6 +53,31 @@ describe('Discord referral entry points',()=>{
     expect(reportFromStarter(header+'\r\n\r\n'+description,[])).toEqual(expected);
     expect(reportFromStarter('',[{type:17,components:[{type:10,content:header+'\n\n'+description+'\nPrivate diagnostics: secret'}]}])).toEqual(expected);
     expect(reportFromStarter('',[{type:17,components:[{type:9,components:[{type:10,content:header+'\n'}]},{type:10,content:description}]}])).toEqual(expected);
+  });
+  it.each(['report','moved','other author'])('handles a Companion embed card: %s',async kind=>{
+    const guildId='1387432184121393333', reporter='1000000000000000042';
+    const id={report:'1000000000000000061',moved:'1000000000000000062','other author':'1000000000000000063'}[kind]!;
+    const send=vi.fn(async (_payload:unknown)=>({id:'card'}));
+    const room={type:12,isSendable:()=>true,isThread:()=>true,permissionsFor:()=>({has:()=>true}),send};
+    const guild={members:{me:{},fetch:async()=>({roles:{cache:new Map([['sage',true]])}})},channels:{fetch:async()=>room}};
+    const fields=[{name:'By',value:'<@'+reporter+'>'},{name:'Assigned to',value:'<@1000000000000000043>'},
+      ...(kind==='moved'?[{name:'Moved from',value:'[Original driving report](https://discord.com/channels/'+guildId+'/1000000000000000070)'}]
+        :[{name:'Reference',value:'ABC-123'},{name:'Private diagnostics',value:'https://discord.com/channels/1/2/3'}])];
+    const thread={id,guildId,guild,parentId:'1565235002734809168',url:'https://discord.com/channels/'+guildId+'/'+id,isThread:()=>true,
+      messages:{fetch:async()=>({author:{id:kind==='other author'?'1000000000000000044':'1574857862872703088'},webhookId:null,components:[],
+        content:'<@'+reporter+'> <@1000000000000000043>',embeds:[{title:'iPhone app report',description:'Starpilot is not engaging at all',fields}]})}};
+    const editReply=vi.fn();
+    await new DrivingTransfers().manual({channel:thread,guild,user:{id:'staff'},deferReply:vi.fn(),editReply} as unknown as CommandInteraction);
+    const reply={report:'Review this report',moved:'already has an [original driving ticket]','other author':'not a verified'}[kind]!;
+    expect(editReply).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reply));
+    expect(send).toHaveBeenCalledTimes(kind==='report'?1:0);
+    if(kind==='report') expect((send.mock.calls[0][0] as {embeds:{data:{description:string}}[]}).embeds[0].data.description).toBe('Starpilot is not engaging at all');
+  });
+  it('requires both a reporter and a description in an embed',()=>{
+    const by={name:'By',value:'<@1000000000000000042>'};
+    expect(reportFromEmbeds([{description:'Broken',fields:[by]}])).toEqual({reporterId:'1000000000000000042',publicDescription:'Broken'});
+    expect(reportFromEmbeds([{description:'Broken',fields:[]}])).toBeUndefined();
+    expect(reportFromEmbeds([{description:null,fields:[by]}])).toBeUndefined();
   });
   it('rejects a missing route in the normal bug form before accessing a forum',async()=>{
     const editReply=vi.fn();
