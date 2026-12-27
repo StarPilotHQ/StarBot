@@ -6,7 +6,7 @@ vi.mock('../../logger.js', () => ({
   createLogger: () => ({ warn: () => {}, error: () => {}, info: () => {}, debug: () => {} }),
 }));
 vi.mock('../../config.js', () => ({ loadConfig: () => ({ guildId: 'g', forumChannelId: 'forum', staffRole: 'staff' }) }));
-vi.mock('../../wiki/links.js', () => ({ logHelpUrl: () => '', galaxyUpdateUrl: () => '' }));
+vi.mock('../../wiki/links.js', () => ({ logHelpUrl: () => 'https://example.com/logs', galaxyUpdateUrl: () => '' }));
 vi.mock('../../wiki/wiki.js', () => ({ getIndex: () => null }));
 vi.mock('../../wiki/searcher.js', () => ({ searchWiki: vi.fn(), formatWikiResults: vi.fn() }));
 vi.mock('../../integrations/vikunja/sync.js', () => ({
@@ -16,8 +16,8 @@ vi.mock('../../comma.js', () => ({
   normalizeRouteInput: (s: string) => s,
   parseRouteComponents: () => ({ provider: 'comma' }),
   parseNormalizedRoute: () => ({ dongleId: 'd', routeName: 'r' }),
-  validateRoute: async () => ({ valid: true, public: true, rlogsAvailable: true }),
-  computeRouteLogIssues: () => [],
+  validateRoute: vi.fn(async () => ({ valid: true, public: true, rlogsAvailable: true })),
+  computeRouteLogIssues: vi.fn(() => []),
   extractRouteIds: () => [],
   replaceRouteIds: (s: string) => s,
   fetchRouteCommitInfo: vi.fn(),
@@ -28,6 +28,8 @@ vi.mock('./route-tracker.js', async importOriginal => ({
 }));
 
 import { BotReportActions } from './report-actions.js';
+import { addAdditionalRoutesToTracker } from './route-tracker.js';
+import { computeRouteLogIssues, validateRoute } from '../../comma.js';
 import { StoredReport } from './report-store.js';
 import * as titles from './title-sync.js';
 
@@ -163,7 +165,10 @@ it('adds a working Staff Actions button to additional report and feedback cards'
   expect(buttons.map((b: { custom_id: string }) => b.custom_id)).toEqual(['split_9000001', 'staff_actions_2345678']);
 
   thread.send.mockClear();
-  await bot.handleReadyFeedbackSubmit(additionalReport(interaction, '42', 'readyfb_modal_2345678_555') as never);
+  await bot.handleReadyFeedbackSubmit({
+    ...additionalReport(interaction, '42', 'readyfb_modal_2345678_555'),
+    fields: { getTextInputValue: (id: string) => (id === 'route_id' ? '' : 'details') },
+  } as never);
   const [feedback] = thread.send.mock.calls[0] as unknown as [{ components: { toJSON(): { components: { custom_id: string }[] } }[] }];
   const [button] = feedback.components[0].toJSON().components;
   expect(button.custom_id).toBe('staff_actions_2345678');
@@ -173,5 +178,47 @@ it('adds a working Staff Actions button to additional report and feedback cards'
   const outsider = setup([]);
   await outsider.bot.staffActions({ ...outsider.interaction, customId: button.custom_id } as never);
   expect(outsider.interaction.reply).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('permission') }));
+  vi.restoreAllMocks();
+});
+
+it('offers an optional route id on the ready feedback form', async () => {
+  const { interaction, bot } = setup();
+  const button = { ...interaction, customId: 'ready_anytime_any_2345678_42', message: { id: '555' }, showModal: vi.fn() };
+  await bot.handleReadyButton(button as never);
+  const inputs = button.showModal.mock.calls[0][0].toJSON().components.map((c: { component: object }) => c.component);
+  expect(inputs).toEqual([
+    expect.objectContaining({ custom_id: 'feedback', required: false }),
+    expect.objectContaining({ custom_id: 'route_id', required: false }),
+  ]);
+  vi.restoreAllMocks();
+});
+
+it('sends a route on ready feedback through the additional report flow', async () => {
+  const { thread, interaction, history, bot } = setup(['staff'], ['OPEN', 'WAITING FOR USER', 'BUG']);
+  const prompt = waitingPrompt('any');
+  history.set('555', prompt);
+  const modal = additionalReport(interaction, '42', 'readyfb_modal_2345678_555');
+
+  vi.mocked(validateRoute).mockResolvedValueOnce({ valid: false } as never);
+  await bot.handleReadyFeedbackSubmit(modal as never);
+  expect(modal.editReply).toHaveBeenLastCalledWith(expect.objectContaining({ content: expect.stringContaining('does not exist') }));
+
+  vi.mocked(computeRouteLogIssues).mockReturnValueOnce(['missing logs']);
+  await bot.handleReadyFeedbackSubmit(modal as never);
+  const [check, force] = modal.editReply.mock.lastCall![0].components[0].toJSON().components;
+  expect(check.custom_id).toMatch(/^archk_/);
+  expect(force.custom_id).toMatch(/^arfrc_/);
+  expect(thread.send).not.toHaveBeenCalled();
+  expect(thread.appliedTags).toContain('WAITING FOR USER');
+
+  vi.mocked(addAdditionalRoutesToTracker).mockClear();
+  await bot.handleReadyFeedbackSubmit(modal as never);
+  expect(addAdditionalRoutesToTracker).toHaveBeenCalledWith(
+    interaction.guild, '777', [expect.objectContaining({ dongleId: 'd', routeName: 'r', public: true })],
+    'https://discord.com/channels/g/12345678/9000001', 'Additional Report #9000001',
+  );
+  expect(thread.send).toHaveBeenCalledTimes(1);
+  expect(thread.appliedTags).toEqual(['OPEN', 'BUG', 'WAITING FOR DEV']);
+  expect(prompt.edit).toHaveBeenCalledWith(expect.objectContaining({ components: [] }));
   vi.restoreAllMocks();
 });

@@ -260,19 +260,22 @@ function snoozeLockMsg(pendingSnooze: { wakeAt: number }): string {
   return `This report is snoozed and will reopen <t:${Math.floor(pendingSnooze.wakeAt / 1000)}:R>. Use **Reopen Now** on the snooze notice to cancel it early.`;
 }
 
+function routeIdInput(required: boolean): TextInputBuilder {
+  return new TextInputBuilder({
+    custom_id: 'route_id',
+    style: TextInputStyle.Short,
+    placeholder: 'dongle_id/route_name, connect.comma.ai, or stable.konik.ai URL',
+    required,
+    max_length: 256,
+  });
+}
+
 function buildAdditionalReportModal(customId: string): ModalBuilder {
   const modal = new ModalBuilder()
     .setCustomId(customId)
     .setTitle('Additional Report');
 
-  const routeInput = new TextInputBuilder({
-    custom_id: 'route_id',
-    style: TextInputStyle.Short,
-    placeholder: 'dongle_id/route_name, connect.comma.ai, or stable.konik.ai URL',
-    required: true,
-    max_length: 256,
-  });
-  modal.addLabelComponents(new LabelBuilder().setLabel('Route ID').setTextInputComponent(routeInput));
+  modal.addLabelComponents(new LabelBuilder().setLabel('Route ID').setTextInputComponent(routeIdInput(true)));
 
   const detailsInput = new TextInputBuilder({
     custom_id: 'details',
@@ -1244,7 +1247,10 @@ export class BotReportActions {
         required: false,
         max_length: 1024,
       });
-      modal.addLabelComponents(new LabelBuilder().setLabel('Feedback (optional)').setTextInputComponent(feedbackInput));
+      modal.addLabelComponents(
+        new LabelBuilder().setLabel('Feedback (optional)').setTextInputComponent(feedbackInput),
+        new LabelBuilder().setLabel('Route ID (optional)').setTextInputComponent(routeIdInput(false)),
+      );
       await interaction.showModal(modal);
       return;
     }
@@ -1276,6 +1282,17 @@ export class BotReportActions {
     }
 
     const feedback = interaction.fields.getTextInputValue('feedback');
+    const routeId = interaction.fields.getTextInputValue('route_id').trim();
+    if (routeId) {
+      await submitAdditionalReport({
+        interaction, thread, guild, userId: interaction.user.id,
+        routeInput: routeId, details: feedback,
+        ready: { readyMsgId: msgId },
+        force: false,
+      });
+      return;
+    }
+
     log.info({ userId: interaction.user.id, threadId: thread.id, feedback }, 'Report marked ready');
     let feedbackMsg: import('discord.js').Message | null = null;
     if (feedback) {
