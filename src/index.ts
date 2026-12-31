@@ -5,6 +5,7 @@ import { root as log } from './logger.js';
 import './handlers/events.js';
 import './handlers/clip/index.js';
 import './handlers/identification/index.js';
+import './handlers/identification/pending-role.js';
 import './handlers/report/index.js';
 import './handlers/report/report-actions.js';
 import './handlers/report/companion-discord.js';
